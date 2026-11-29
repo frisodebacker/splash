@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <stdexcept>
@@ -47,6 +48,22 @@ namespace splash::tools {
 // Throws std::invalid_argument for a value that is not a size.
 [[nodiscard]] inline bool takeLoadOption(std::string_view option, std::string_view value,
                                          model::ModelLoadOptions &options) {
+  if (option == "--route-prior") {
+    double prior = 0.0;
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), prior);
+    if (error != std::errc{} || end != value.data() + value.size() || !std::isfinite(prior) || prior < 0.0)
+      throw std::invalid_argument("--route-prior takes a nonnegative finite number");
+    options.routePrior = static_cast<float>(prior);
+    return true;
+  }
+  if (option == "--route-protect-top") {
+    uint32_t count = 0;
+    const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), count);
+    if (error != std::errc{} || end != value.data() + value.size())
+      throw std::invalid_argument("--route-protect-top takes a nonnegative integer");
+    options.routeProtectTop = count;
+    return true;
+  }
   const bool experts = option == "--expert-memory";
   if (!experts && option != "--ple-memory") return false;
   const uint64_t bytes = parseBytes(value);
