@@ -195,6 +195,10 @@ public:
   // reads are what it moved between its submission and its completion.
   // Any thread; never waits for a load.
   [[nodiscard]] uint64_t readBytes() const;
+  // The published decode-use counters' cold misses (non-resident routed
+  // experts) and bytes read, for a command's before/after I/O delta
+  // (ExpertIoStats). Any thread; never waits for a load.
+  [[nodiscard]] ExpertIoStats ioStats() const;
   // The live chunks and the staging, while no command is in flight;
   // restore() takes the floor chunks and the staging back in one part under
   // `admit`, leaves the elastic chunks to growTowardCap(), and reads the

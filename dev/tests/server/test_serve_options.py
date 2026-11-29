@@ -190,6 +190,9 @@ OPTIONS = {
         {"0": 0, "2": 2, "4": 4, "10": 10},
         ("-1", "1.5", "bad", ""),
     ),
+    "--cold-miss-aware-verify": values(
+        "--cold-miss-aware-verify", {"on": "on", "off": "off"}, ("yes", "ON", "")
+    ),
     "--sparse-kv-memory": values(
         "--sparse-kv-memory",
         {"auto": None, "AUTO": None, "1200M": 1200 * 1024**2},

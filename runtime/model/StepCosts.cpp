@@ -321,7 +321,8 @@ constexpr std::array<std::array<double, 4>, CostLine::kLanes> kSeed{{
 
 } // namespace
 
-CostLine::CostLine(std::span<const uint32_t> classes) : classes_(classes.begin(), classes.end()) {
+CostLine::CostLine(std::span<const uint32_t> classes, bool coldAware)
+    : classes_(classes.begin(), classes.end()), coldAware_(coldAware) {
   if (classes_.empty() || classes_.front() != 1 || !std::ranges::is_sorted(classes_))
     throw std::invalid_argument("invalid step classes");
 }
@@ -369,6 +370,31 @@ std::optional<std::pair<double, double>> CostLine::line(uint32_t lanes, bool con
   return std::pair{meanTime - slope * meanRows, slope};
 }
 
+double CostLine::coldSlope(uint32_t lanes, const Cost &cost, std::pair<double, double> fit) {
+  if (!(cost.rows > 0.0) || !(cost.bytes > 0.0) || !(fit.second > 0.0))
+    return fit.second;
+  const double meanRows = cost.rows / cost.weight;
+  const double meanTime = cost.time / cost.weight;
+  // What a row costs with no cold misses is the seed's shape at the cycles'
+  // time level; the rest of the fitted slope is the SSD's share.
+  const uint32_t atRow = static_cast<uint32_t>(
+      std::clamp(std::lround(meanRows), static_cast<long>(lanes), static_cast<long>(lanes * kBlockRows)));
+  const double baseSlope = seedSlope(lanes) * meanTime / seed(lanes, atRow);
+  const double ioShare = std::clamp(1.0 - baseSlope / fit.second, 0.0, 1.0);
+  const double slowIo = fit.second * ioShare;
+  // The pressure is the latest cycles' bytes a row against the line's
+  // window's, bounded so a single stray cycle cannot swing the floor.
+  double pressure = cost.slowBytesPerRow > 0.0
+                        ? std::clamp(cost.fastBytesPerRow / cost.slowBytesPerRow, kColdPressureMin, kColdPressureMax)
+                        : 1.0;
+  if (pressure > 1.0 && pressure < 1.0 + kColdRiseDeadband) pressure = 1.0;
+  // The union of cold experts a row set needs grows sublinearly: the bytes a
+  // further row adds are the online-calibrated share of the average bytes a
+  // row (unionRatio), at the latest cycles' pressure.
+  const double marginalIo = slowIo * cost.unionRatio * pressure;
+  return std::max(fit.second - slowIo, 0.0) + marginalIo;
+}
+
 double CostLine::floor(uint32_t lanes, bool constrained) const {
   const Cost &cost = table(lanes, constrained);
   if (cycles_[constrained ? 1 : 0][lanes - 1] % kExploreCycles == kExploreCycles - 1)
@@ -379,12 +405,13 @@ double CostLine::floor(uint32_t lanes, bool constrained) const {
   const auto fit = line(lanes, constrained);
   if (!fit)
     return seedSlope(lanes) * lanes / seed(lanes, lanes);
+  const double slope = coldAware_ ? coldSlope(lanes, cost, *fit) : fit->second;
   // A cycle of no rows costs no less than nothing, so a row costs at most the
   // cycles' time a row. A slope past that (after a stall, or a cold start at
   // many rows) would put the floor over the cycles' tokens a row, and over 1
   // where they retained every row, which leaves out a forced chain's rows,
   // estimated 1, that the target is certain to accept.
-  return std::min(fit->second, cost.time / cost.rows) * cost.tokens / cost.time;
+  return std::min(slope, cost.time / cost.rows) * cost.tokens / cost.time;
 }
 
 StepCosts::Choice CostLine::choose(std::span<const std::span<const float>> chances, std::span<const uint32_t> holds,
@@ -411,7 +438,8 @@ StepCosts::Choice CostLine::choose(std::span<const std::span<const float>> chanc
   return choice;
 }
 
-void CostLine::observe(uint32_t lanes, bool constrained, uint32_t rows, uint32_t tokens, double milliseconds) {
+void CostLine::observe(uint32_t lanes, bool constrained, uint32_t rows, uint32_t tokens, double milliseconds,
+                       uint64_t readBytes, uint64_t coldMisses) {
   static_cast<void>(table(lanes, constrained));
   if (rows < lanes || rows > lanes * kBlockRows || tokens < lanes || tokens > rows || !std::isfinite(milliseconds) ||
       milliseconds <= 0.0)
@@ -433,6 +461,37 @@ void CostLine::observe(uint32_t lanes, bool constrained, uint32_t rows, uint32_t
   cost.time = kDecay * cost.time + counted;
   cost.rowsTime = kDecay * cost.rowsTime + rows * counted;
   cost.tokens = kDecay * cost.tokens + tokens;
+  if (coldAware_) {
+    const double bytes = static_cast<double>(readBytes);
+    cost.bytes = kDecay * cost.bytes + bytes;
+    cost.misses = kDecay * cost.misses + static_cast<double>(coldMisses);
+    const double perRow = bytes / rows;
+    if (!(cost.slowBytesPerRow > 0.0)) {
+      // A first sample seeds both estimates, so a warm first cycle is not
+      // read as a cold spike against a window that starts at none.
+      cost.slowBytesPerRow = perRow;
+      cost.fastBytesPerRow = perRow;
+    } else {
+      cost.slowBytesPerRow = kDecay * cost.slowBytesPerRow + (1.0 - kDecay) * perRow;
+      const double attack = perRow > cost.fastBytesPerRow ? kColdAttack : kColdRelease;
+      cost.fastBytesPerRow = (1.0 - attack) * cost.fastBytesPerRow + attack * perRow;
+    }
+    // Calibrate the union's shape only between cycles of the same regime:
+    // the extra bytes a wider row set brought over the last one, against
+    // their average bytes a row. A regime shift changes the level, which the
+    // fast pressure measures, and must not be mistaken for a change of shape.
+    if (cost.lastRows && bytes && cost.lastBytes && rows != cost.lastRows) {
+      const double before = double(cost.lastBytes) / cost.lastRows;
+      const double ratio = perRow / before;
+      if (ratio >= 0.8 && ratio <= 1.25 && rows > cost.lastRows && bytes > cost.lastBytes)
+        cost.unionRatio = kDecay * cost.unionRatio +
+                          (1.0 - kDecay) * std::clamp((bytes - cost.lastBytes) / double(rows - cost.lastRows) /
+                                                          (0.5 * (before + perRow)),
+                                                      0.25, 1.0);
+    }
+    cost.lastRows = readBytes ? rows : 0;
+    cost.lastBytes = readBytes;
+  }
 }
 
 } // namespace splash::model

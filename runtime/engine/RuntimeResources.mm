@@ -421,13 +421,16 @@ void reportStreamedStores(const model::LoadedModel &loaded, const model::Streama
 // The rows the target's decode cycles verify (--verify-rows), and why: those
 // its cycles' cost line's floor passes where its experts stream
 // (model::CostLine).
-void reportVerifyRows(model::VerifyRows rows, bool streamed) {
+void reportVerifyRows(model::VerifyRows rows, bool streamed, bool coldAware) {
   if (rows == model::VerifyRows::All)
     logLine("Decode cycles verify every row of the draft's block (--verify-rows all).");
   else
     logLine("Decode cycles verify the rows ",
             streamed ? "their cost line's floor passes" : "of the step their measured costs choose",
             " (--verify-rows auto): greedy and seeded outputs can differ from run to run.");
+  if (rows != model::VerifyRows::All && streamed && coldAware)
+    logLine("Cold-miss-aware verification: the floor prices the SSD share of a row by its cold misses and bytes read "
+            "(--cold-miss-aware-verify on).");
 }
 
 // Why a target's long requests keep their KV in memory, empty when they
@@ -615,7 +618,7 @@ RuntimeResources::RuntimeResources(
     AneFfnStart aneFfn, kv::Format kvFormat, std::string buildId, std::function<bool()> cancelled,
     std::unique_ptr<model::KvBlockCache> blockCache,
     std::unique_ptr<model::KvHistoryStream> historyStream, bool spillAlways,
-    model::VerifyRows verifyRows)
+    model::VerifyRows verifyRows, bool coldMissAwareVerify)
     : persistentCache_(std::move(persistentCache)),
       backend_(std::move(backend)), readers_(std::move(readers)), model_(std::move(model)),
       operators_(std::move(operators)),
@@ -635,7 +638,8 @@ RuntimeResources::RuntimeResources(
                                                   if (aneFfn_) aneFfn_->restore();
                                                 }}),
       aneFfnOutcome_(aneFfn.outcome), kvFormat_(kvFormat), buildId_(std::move(buildId)),
-      cancelled_(std::move(cancelled)), spillAlways_(spillAlways), verifyRows_(verifyRows) {
+      cancelled_(std::move(cancelled)), spillAlways_(spillAlways), verifyRows_(verifyRows),
+      coldMissAwareVerify_(coldMissAwareVerify) {
   if (aneFfn.outcome.kind == AneFfnOutcome::Kind::Pending) aneFfnPending_ = std::move(aneFfn);
 }
 
@@ -1074,7 +1078,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
   };
 
   ready();
-  reportVerifyRows(config.verifyRows, loaded.expertStore() != nullptr);
+  reportVerifyRows(config.verifyRows, loaded.expertStore() != nullptr, config.coldMissAwareVerify);
 
   // The automatic tier keeps its staging only where the plan holds the model
   // and the requested context beside it, the parts as they load, or where
@@ -1354,7 +1358,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
         std::move(memoryGovernor), startClaim, std::move(startScope), std::move(kvPages), std::move(stateStorage),
         std::move(kvTier), std::move(disk.space), std::move(kvPool), std::move(cache),
         std::move(aneFfn), config.kvFormat, config.buildId, config.cancelled, std::move(blockCache),
-        std::move(historyStream), config.kvSpillAlways, config.verifyRows));
+        std::move(historyStream), config.kvSpillAlways, config.verifyRows, config.coldMissAwareVerify));
     result->adoptPersistentCache();
     return result;
   } catch (const RuntimeResourcesError &) {
@@ -1486,7 +1490,7 @@ model::RuntimeContext RuntimeResources::modelContext() {
           historyStream_.get(), verifyRows_, [key](uint32_t lanes) { return ane::recall(key + std::to_string(lanes)); },
           [key](uint32_t lanes, std::string_view line) { ane::remember(key + std::to_string(lanes), line); },
           [key](uint32_t lanes) { ane::forget(key + std::to_string(lanes)); },
-          memoryPlan_.breakdown().maximumBatchWidth};
+          memoryPlan_.breakdown().maximumBatchWidth, coldMissAwareVerify_};
 }
 
 EngineSpillConfig RuntimeResources::spillConfig() const noexcept {

@@ -120,6 +120,10 @@ struct NativeArguments final {
   // experts during decode/verify and protected top-P unbiased experts.
   float routePrior = 0.0f;
   uint32_t routeProtectTop = 4;
+  // --cold-miss-aware-verify on|off / SPLASH_COLD_MISS_AWARE_VERIFY: whether
+  // a streamed-expert target's --verify-rows auto cost line splits its slope
+  // into compute/KV and SSD cold-miss I/O (off for baseline A/B).
+  bool coldMissAwareVerify = false;
 };
 
 // Reads `serve-native MODEL_DIRECTORY MAX_CONTEXT|auto MAX_MEMORY_BYTES|auto

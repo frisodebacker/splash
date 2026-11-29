@@ -1429,6 +1429,12 @@ uint64_t ExpertStore::readBytes() const {
   return impl_->published.uses[0].readBytes + impl_->published.uses[1].readBytes;
 }
 
+ExpertIoStats ExpertStore::ioStats() const {
+  const std::lock_guard lock(impl_->statsMutex);
+  const ExpertStoreStats::Use &use = impl_->published.uses[static_cast<size_t>(LoadUse::Decode)];
+  return {.coldMisses = use.read, .readBytes = use.readBytes};
+}
+
 bool ExpertStore::released() const noexcept { return impl_->released; }
 
 void ExpertStore::release() {

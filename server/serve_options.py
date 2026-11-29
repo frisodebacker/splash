@@ -711,6 +711,22 @@ SERVE_OPTIONS = (
         needs="experts",
     ),
     ServeOption(
+        "--cold-miss-aware-verify",
+        "memory",
+        dict(
+            choices=("on", "off"),
+            default=None,
+            help="split a streamed-expert target's --verify-rows auto cost "
+            "line into compute/KV and SSD cold-miss I/O, priced by each "
+            "cycle's cold misses and bytes read, so verification width "
+            "reacts to cold spikes and warm stretches within a few cycles "
+            "(default: SPLASH_COLD_MISS_AWARE_VERIFY or off, a baseline A/B "
+            "against auto)",
+        ),
+        environment="SPLASH_COLD_MISS_AWARE_VERIFY",
+        needs="experts",
+    ),
+    ServeOption(
         "--sparse-kv-memory",
         "memory",
         dict(

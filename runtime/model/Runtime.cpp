@@ -564,6 +564,10 @@ struct Runtime::Impl {
   std::optional<VerifyBudget> verifyBudget;
   std::optional<StepCosts> stepCosts;
   std::optional<CostLine> costLine;
+  // --cold-miss-aware-verify: whether the streamed-expert cost line splits
+  // its slope into compute/KV and SSD cold-miss I/O, priced by the cycle's
+  // measured cold misses and bytes read.
+  bool coldMissAwareVerify = false;
   // Keeping the step costs this start measures on this Mac, beside those
   // earlier starts did (RuntimeContext::recallStepCosts).
   std::function<void(uint32_t lanes, std::string_view line)> rememberStepCosts;
@@ -795,7 +799,8 @@ struct Runtime::Impl {
     if (value.verifyRows == VerifyRows::Auto) {
       verifyBudget.emplace();
       if (model.expertStore()) {
-        costLine.emplace(stepClasses);
+        coldMissAwareVerify = value.coldMissAwareVerify;
+        costLine.emplace(stepClasses, coldMissAwareVerify);
       } else {
         stepCosts.emplace(stepClasses, mostStepRows, geometry.target.ffnKind == QwenFfnKind::SparseMoe);
         // Each lane count's measurement fits the startup runway from its
@@ -3059,11 +3064,14 @@ struct Runtime::Impl {
   // the step (StepCosts::observeContext). A streamed-expert target's cycle
   // its line sized, constrained or not, is a sample of the line once every
   // lane committed: the rows its lanes verified and the tokens they
-  // retained, at that time (CostLine::observe).
+  // retained, at that time (CostLine::observe). `ioStart` is the store's
+  // counters before the command; its difference now is the cycle's cold
+  // misses and bytes read, which cold-aware mode prices apart from compute.
   std::vector<ModelStepResult> finalizeDecode(
       std::span<DecodeLaneResult> lanes, std::span<const ModelBatchItem> items,
       CommandTiming timing, SpilledKvReads &reads, const ops::StepRows &step,
-      std::optional<AwakeClock::time_point> planned, bool constrained) {
+      std::optional<AwakeClock::time_point> planned, bool constrained,
+      model::ExpertIoStats ioStart = {}) {
     reads.end();
     std::array<std::vector<uint64_t>, kLaneCount> unreadable = unreadableBlocks(reads);
     for (uint32_t lane = 0; lane < items.size(); ++lane) {
@@ -3245,7 +3253,14 @@ struct Runtime::Impl {
     };
     if (costLine && planned && commits) {
       const double sample = sampled();
-      costLine->observe(step.lanes, constrained, laid, retained, sample);
+      model::ExpertIoStats io{};
+      if (coldMissAwareVerify)
+        if (const model::ExpertStore *store = model.expertStore()) {
+          const model::ExpertIoStats after = store->ioStats();
+          io.coldMisses = after.coldMisses > ioStart.coldMisses ? after.coldMisses - ioStart.coldMisses : 0;
+          io.readBytes = after.readBytes > ioStart.readBytes ? after.readBytes - ioStart.readBytes : 0;
+        }
+      costLine->observe(step.lanes, constrained, laid, retained, sample, io.readBytes, io.coldMisses);
 #ifdef SPLASH_RUNTIME_INSTRUMENTATION
       stepChoices.back().sampleMilliseconds = sample;
 #endif
@@ -3276,15 +3291,17 @@ struct Runtime::Impl {
   public:
     // `count` counts its work from before its first command; `planned`, its
     // plan's start, where its time is a sample of its cost line
-    // (finalizeDecode).
+    // (finalizeDecode); `ioStart`, the store's counters then, for the cycle's
+    // cold misses and bytes read.
     ConstrainedDecodeTicket(Impl &impl, std::vector<DecodeLaneResult> lanes,
                             std::span<const ModelBatchItem> items,
                             std::shared_ptr<SpilledKvReads> reads,
                             const CommandGraph &draft, const ops::StepRows &step, WorkCount count,
-                            std::optional<AwakeClock::time_point> planned, std::function<void()> completion)
+                            std::optional<AwakeClock::time_point> planned, std::function<void()> completion,
+                            model::ExpertIoStats ioStart = {})
         : impl_(impl), lanes_(std::move(lanes)),
           items_(items.begin(), items.end()), reads_(std::move(reads)), step_(step),
-          count_(std::move(count)), planned_(planned), wake_(std::move(completion)) {
+          count_(std::move(count)), planned_(planned), ioStart_(ioStart), wake_(std::move(completion)) {
       submit(draft);
     }
 
@@ -3426,7 +3443,7 @@ struct Runtime::Impl {
       counters.lastConstrainedMaskWaitSeconds = maskWaitSeconds_;
       counters.totalConstrainedMaskWaitSeconds += maskWaitSeconds_;
       std::vector<ModelStepResult> results =
-          impl_.finalizeDecode(lanes_, items_, timing_, *reads_, step_, planned_, true);
+          impl_.finalizeDecode(lanes_, items_, timing_, *reads_, step_, planned_, true, ioStart_);
       // The page sources of the items and the reads go with the command,
       // before the engine applies its results (DeferredMetalTicket::wait).
       items_.clear();
@@ -3471,6 +3488,7 @@ struct Runtime::Impl {
     ops::StepRows step_;
     WorkCount count_;
     std::optional<AwakeClock::time_point> planned_;
+    model::ExpertIoStats ioStart_;
     CommandWork work_;
     Stage stage_ = Stage::Draft;
     CommandTicket command_;
@@ -4093,12 +4111,17 @@ Runtime::decodeAsync(const BatchPlan &plan,
   std::shared_ptr<SpilledKvReads> reads = impl_->decodeReads(items);
   // The weights it reads on demand and the spilled K/V its reads bring.
   WorkCount count({}, impl_->model.expertStore(), reads);
+  // Where cold-aware mode is on, the store's counters before the command, so
+  // its completion can measure just this cycle's cold misses and SSD bytes.
+  const model::ExpertIoStats ioStart = impl_->coldMissAwareVerify && impl_->model.expertStore()
+                                           ? impl_->model.expertStore()->ioStats()
+                                           : model::ExpertIoStats{};
   if (constrained) {
     // A constrained cycle a streamed-expert target's line sized gives its
     // constrained line a sample (finalizeDecode).
     return std::make_unique<Impl::ConstrainedDecodeTicket>(
         *impl_, std::move(lanes), items, std::move(reads), draft, step, std::move(count),
-        impl_->costLine && !impl_->forcedStep ? std::optional(planned) : std::nullopt, std::move(completion));
+        impl_->costLine && !impl_->forcedStep ? std::optional(planned) : std::nullopt, std::move(completion), ioStart);
   }
   // The cycle is one command in two parts (MetalBackend::submitCommandPartsAsync):
   // the draft's goes to the GPU as it is, and the target's, its forward and
@@ -4130,8 +4153,8 @@ Runtime::decodeAsync(const BatchPlan &plan,
   const bool samples = !impl_->forcedStep && (impl_->costLine || (impl_->stepCosts && !constrained));
   auto finish = [impl, lanes = std::move(lanes), reads, items = std::move(copiedItems), step,
                  planned = samples ? std::optional(planned) : std::nullopt,
-                 constrained](CommandTiming timing) mutable {
-    return impl->finalizeDecode(lanes, items, timing, *reads, step, planned, constrained);
+                 constrained, ioStart](CommandTiming timing) mutable {
+    return impl->finalizeDecode(lanes, items, timing, *reads, step, planned, constrained, ioStart);
   };
   CommandTicket command = impl_->backend.submitCommandPartsAsync(draft.command(), targetPart, std::move(completion));
   return std::make_unique<DeferredMetalTicket>(std::move(command), std::move(finish), std::move(count));

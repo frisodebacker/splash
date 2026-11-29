@@ -39,6 +39,8 @@ Expose cache-aware routing through `splash serve` flags, environment variables, 
 
 Both options are passed from `server/serve_options.py` and `server/server.py` to `runtime/main.mm` (`Splash` native engine). Both must only target non-negative values (`--route-prior >= 0.0`, `--route-protect-top >= 0`).
 
+The complementary `--cold-miss-aware-verify on` flag prices the cold loads these options avoid, so `--verify-rows auto` can react to warm and cold regimes within a few cycles; see [cold-miss-aware verification](cold-miss-aware-verify.md).
+
 ### Recommended Optimal Launch Command (32 GB M1 Mac, `IQ3_S`)
 
 ```sh

@@ -212,6 +212,9 @@ void testServerCommandLines(const char *path) {
       // Auto is the engine's default, which the server leaves out.
       {"expert_memory_auto", [](NativeArguments &) {}},
       {"sparse_kv_memory", [](NativeArguments &read) { read.sparseKvMemory = 1200 * (kGiB >> 10); }},
+      {"cold_miss_aware_verify_on", [](NativeArguments &read) { read.coldMissAwareVerify = true; }},
+      // Off is the engine's default, which the server leaves out.
+      {"cold_miss_aware_verify_off", [](NativeArguments &) {}},
   };
   // Every field but the model inspected from the directory, whose RoPE
   // scaling MAX_CONTEXT sets.
@@ -238,6 +241,7 @@ void testServerCommandLines(const char *path) {
            read.expertMemory == meant.expertMemory && read.sparseKvMemory == meant.sparseKvMemory &&
            read.kvSpillAlways == meant.kvSpillAlways && read.kvWindowTrim == meant.kvWindowTrim &&
            read.verifyRows == meant.verifyRows && read.int8Activations == meant.int8Activations &&
+           read.coldMissAwareVerify == meant.coldMissAwareVerify &&
            read.lanes == meant.lanes;
   };
   const auto golden = readGolden(path);
@@ -280,6 +284,18 @@ void testVerifyRows() {
   require(parse(model, {"auto", "auto"}).verifyRows == model::VerifyRows::Auto &&
               parse(model, {"auto", "auto", "--verify-rows", "auto"}).verifyRows == model::VerifyRows::Auto,
           "--verify-rows auto was not the engine's rule");
+}
+
+// --cold-miss-aware-verify is off by default and takes on or off.
+void testColdMissAwareVerify() {
+  const ModelDirectory model;
+  require(!parse(model, {"auto", "auto"}).coldMissAwareVerify &&
+              !parse(model, {"auto", "auto", "--verify-rows", "all"}).coldMissAwareVerify,
+          "cold-miss-aware verification was not off by default");
+  require(parse(model, {"auto", "auto", "--cold-miss-aware-verify", "on"}).coldMissAwareVerify &&
+              !parse(model, {"auto", "auto", "--cold-miss-aware-verify", "on", "--cold-miss-aware-verify", "off"})
+                   .coldMissAwareVerify,
+          "--cold-miss-aware-verify did not reach the arguments as given");
 }
 
 // --contended-prefill-rows reaches the engine's contended floor as given, the
@@ -504,6 +520,7 @@ int main(int argc, char **argv) {
     testNeuralEngine();
     testInt8Activations();
     testVerifyRows();
+    testColdMissAwareVerify();
     testContendedPrefillRows();
     testStreamedMemoryAndSpill();
     testWindowTrim();

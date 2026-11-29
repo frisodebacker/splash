@@ -1279,6 +1279,10 @@ def _route_protect_top(args):
     )
 
 
+def _cold_miss_aware_verify(args):
+    return args.cold_miss_aware_verify or "off"
+
+
 def _native_command(
     args,
     model_root,
@@ -1323,6 +1327,8 @@ def _native_command(
         route_protect_top := _route_protect_top(args)
     ) != serve_options.ROUTE_PROTECT_TOP_DEFAULT:
         command.extend(("--route-protect-top", str(route_protect_top)))
+    if _cold_miss_aware_verify(args) != "off":
+        command.extend(("--cold-miss-aware-verify", "on"))
     return command
 
 

@@ -147,6 +147,10 @@ struct RuntimeContext final {
   // The lanes its arenas hold, the most requests it runs at once, as its
   // start chose them (QwenTargetGeometry::lanes).
   uint32_t lanes = ExecutionLimits::defaultLanes;
+  // --cold-miss-aware-verify: whether a streamed-expert target's cost line
+  // splits its slope into compute/KV and SSD cold-miss I/O.  Last so the
+  // existing positional initializers keep their meaning.
+  bool coldMissAwareVerify = false;
 };
 
 // What the step costs a start's decode warmups measure follow

@@ -148,6 +148,14 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
     result.routePrior = parseRoutePrior("SPLASH_ROUTE_PRIOR", env);
   if (const char *env = std::getenv("SPLASH_ROUTE_PROTECT_TOP"); env && *env)
     result.routeProtectTop = parseRouteProtectTop("SPLASH_ROUTE_PROTECT_TOP", env);
+  if (const char *env = std::getenv("SPLASH_COLD_MISS_AWARE_VERIFY"); env && *env) {
+    if (std::string_view(env) == "on")
+      result.coldMissAwareVerify = true;
+    else if (std::string_view(env) == "off")
+      result.coldMissAwareVerify = false;
+    else
+      throw UsageError("SPLASH_COLD_MISS_AWARE_VERIFY requires on or off");
+  }
   // Read once the model's own context is known.
   std::optional<std::string_view> relaunchContext;
   int next = 5;
@@ -254,6 +262,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       if (value != "auto" && value != "all")
         throw UsageError("--verify-rows requires auto or all");
       result.verifyRows = value == "all" ? model::VerifyRows::All : model::VerifyRows::Auto;
+    } else if (option == "--cold-miss-aware-verify") {
+      if (value != "on" && value != "off")
+        throw UsageError("--cold-miss-aware-verify requires on or off");
+      result.coldMissAwareVerify = value == "on";
     } else if (option == "--max-concurrent-requests") {
       if (!parsePositive(value, result.lanes) || result.lanes > model::ExecutionLimits::maximumBatchWidth)
         throw UsageError("--max-concurrent-requests requires an integer in [1, " +

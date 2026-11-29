@@ -913,6 +913,60 @@ void costLineFitsTheSamples() {
   }
 }
 
+// Cold-miss-aware mode leaves the baseline line, floor and step untouched
+// when off, even when a cycle's bytes and misses are given. When on, the
+// SSD share of a row's price follows the cycle's bytes a row: a cold spike
+// raises the floor on the next cycle (fewer rows), and a warm stretch takes
+// it back down (the union's marginal bytes a row are no more than their
+// average, so warm rows are no dearer than the line says).
+void costLineReactsToColdMisses() {
+  for (uint32_t lanes : {1U, 2U, 4U}) {
+    CostLine plain(kStreamedClasses), aware(kStreamedClasses, true);
+    require(!plain.coldAware() && aware.coldAware(),
+            "a cost line did not report its cold-miss-aware setting");
+    const auto rowsOf = [&](uint32_t cycle) { return lanes * (2 + cycle % 4); };
+    const auto bytesOf = [&](uint32_t rows, bool cold) { return uint64_t{rows} * (cold ? 400 : 50); };
+    const auto timeOf = [&](uint32_t rows, bool cold) {
+      return 10.0 + 4.0 * rows + 0.01 * bytesOf(rows, cold);
+    };
+    // A warm stretch whose bytes are proportional to its rows: the union's
+    // marginal bytes a row equal their average and the pressure is one, so
+    // the aware line prices a row exactly as the baseline does.
+    for (uint32_t cycle = 0; cycle < 24; ++cycle) {
+      const uint32_t rows = rowsOf(cycle);
+      const double ms = timeOf(rows, false);
+      plain.observe(lanes, false, rows, rows, ms);
+      aware.observe(lanes, false, rows, rows, ms, bytesOf(rows, false), rows);
+    }
+    require(plain.line(lanes, false) == aware.line(lanes, false) &&
+                std::fabs(plain.floor(lanes, false) - aware.floor(lanes, false)) <= 1e-12,
+            std::to_string(lanes) + " lanes: a warm stretch made the aware line differ from the baseline");
+    const double warmFloor = aware.floor(lanes, false);
+    // One cold cycle, eight times the bytes a row and the time that goes
+    // with them: the aware floor jumps at once, while the baseline's slow
+    // line barely moves.
+    const uint32_t coldRows = rowsOf(24);
+    const double coldMs = timeOf(coldRows, true);
+    plain.observe(lanes, false, coldRows, coldRows, coldMs);
+    aware.observe(lanes, false, coldRows, coldRows, coldMs, bytesOf(coldRows, true), coldRows);
+    require(aware.floor(lanes, false) > warmFloor * 1.05 &&
+                aware.floor(lanes, false) > plain.floor(lanes, false) * 1.05,
+            std::to_string(lanes) + " lanes: a cold spike did not raise the aware floor at once");
+    // Several warm cycles release the pressure again, without the floor
+    // staying pinned at the spike's level.
+    double released = aware.floor(lanes, false);
+    for (uint32_t cycle = 0; cycle < 12; ++cycle) {
+      const uint32_t rows = rowsOf(cycle);
+      const double ms = timeOf(rows, false);
+      plain.observe(lanes, false, rows, rows, ms);
+      aware.observe(lanes, false, rows, rows, ms, bytesOf(rows, false), rows);
+      released = std::min(released, aware.floor(lanes, false));
+    }
+    require(released < aware.floor(lanes, false) && released <= plain.floor(lanes, false) * 1.05,
+            std::to_string(lanes) + " lanes: a warm stretch did not release the cold pressure");
+  }
+}
+
 // A streamed-expert target's step and floor. On every 32nd cycle of a lane
 // count, constrained or not apart, the floor is none and the step a draft's
 // block a lane, no more than each lane holds, at the narrow cap, whatever
@@ -1177,6 +1231,7 @@ int main() {
     recallsTheTable();
     contextPerPass();
     costLineFitsTheSamples();
+    costLineReactsToColdMisses();
     costLineChoosesItsSteps();
     stepsOfNoCost();
     invalidSteps();

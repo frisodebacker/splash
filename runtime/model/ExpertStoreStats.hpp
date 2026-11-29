@@ -61,4 +61,13 @@ struct ExpertStoreStats final {
   std::string failure;
 };
 
+// A decode cycle's cold-expert misses and bytes read from the SSD, as the
+// published decode counters move (ExpertStore::ioStats), for the cost line's
+// cold-aware mode. Commands never overlap, so their before/after difference
+// is one cycle's I/O.
+struct ExpertIoStats final {
+  uint64_t coldMisses = 0;
+  uint64_t readBytes = 0;
+};
+
 } // namespace splash::model

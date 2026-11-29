@@ -292,6 +292,20 @@ private:
 // none (the M4: 51.35 and 52.71 ms a token against 50.59 to 51.24): it then
 // starts from the seed's slope, a third of such a store's, and verifies
 // whole blocks.
+//
+// In cold-aware mode (--cold-miss-aware-verify on) the line is told each
+// cycle's cold-expert misses and bytes read, and splits its slope into a
+// compute/KV part and an SSD part.  The store's union of cold experts grows
+// sublinearly with the rows verified, so the bytes a further row adds are
+// calibrated online from how the bytes changed with the rows between like
+// cycles, capped by their average; only that marginal expansion prices the
+// next row.  The SSD share of the
+// slope is scaled by the ratio of the latest cycles' bytes a row to the
+// line's window's, with a fast attack and a slow release: a topic shift's
+// cold spike cuts rows on the next cycle, and a warm stretch of repeated
+// experts regains them over a few cycles without oscillating.  The base
+// line, its exploration, its floor cap and every row-count bound are
+// unchanged; with the flag off the line behaves exactly as before.
 class CostLine final {
 public:
   static constexpr uint32_t kLanes = SPLASH_MAXIMUM_BATCH_WIDTH;
@@ -305,14 +319,27 @@ public:
   // The slope shrinks toward the seed's as much as kPriorCycles spread
   // cycles would pull it.
   static constexpr double kPriorCycles = 5.0;
+  // Cold-aware mode's bytes-a-row pressure: a cold spike raises the SSD
+  // price of a row with a 0.5 attack (one or two cycles), a warm stretch
+  // lowers it with a 0.15 release (several), and one odd cycle cannot move
+  // it past these bounds.
+  static constexpr double kColdAttack = 0.5;
+  static constexpr double kColdRelease = 0.15;
+  static constexpr double kColdPressureMin = 0.5;
+  static constexpr double kColdPressureMax = 2.0;
+  // A rise under this much is read-ahead noise, not a new regime: only a
+  // plain cold spike prices a row higher, which keeps warm cycles steady.
+  static constexpr double kColdRiseDeadband = 0.15;
 
   // Over `classes`, the fewest rows of each class of a decode step's kernels
   // (ops::ExecutionPlans::decodeRowClasses), up to the store's round
   // (ExpertStore::cycleRows), which bounds every step the line chooses
   // (Runtime::Impl::chooseStep): at eight lanes of Qwen3.6-35B-A3B on a
   // 10-core M4, a step past it, which loads its experts in two rounds, took
-  // 11.05 ms a token where steps within it took 8.15.
-  explicit CostLine(std::span<const uint32_t> classes);
+  // 11.05 ms a token where steps within it took 8.15.  `coldAware` enables
+  // the cold-miss-aware split of the slope (off for baseline A/B).
+  explicit CostLine(std::span<const uint32_t> classes, bool coldAware = false);
+  [[nodiscard]] bool coldAware() const noexcept { return coldAware_; }
 
   // The shape of a cycle's cost by its rows (a cycle of every row costs 1),
   // whose slope the line's shrinks toward.
@@ -341,8 +368,11 @@ public:
   // `milliseconds` from its plan to its results less its learning: it counts
   // toward its lane count's explorations and is a sample of its line, at
   // most twice the larger of its line's price and the mean (a stall's
-  // bound).
-  void observe(uint32_t lanes, bool constrained, uint32_t rows, uint32_t tokens, double milliseconds);
+  // bound).  `readBytes` and `coldMisses`, where given and cold-aware mode is
+  // on, are the cycle's SSD reads and non-resident experts (ExpertStore);
+  // other cycles leave them at none.
+  void observe(uint32_t lanes, bool constrained, uint32_t rows, uint32_t tokens, double milliseconds,
+               uint64_t readBytes = 0, uint64_t coldMisses = 0);
 
 private:
   // The weighted sums of the latest cycles' rows R, times t and tokens.
@@ -353,14 +383,30 @@ private:
     double time = 0.0;
     double rowsTime = 0.0;
     double tokens = 0.0;
+    // Cold-aware mode only: the same window's bytes B and cold misses, the
+    // fast and slow estimates of a cycle's bytes a row, the online-calibrated
+    // ratio of the marginal bytes a further row brings to their average,
+    // and the last cycle's rows and bytes (for that ratio).
+    double bytes = 0.0;
+    double misses = 0.0;
+    double fastBytesPerRow = 0.0;
+    double slowBytesPerRow = 0.0;
+    double unionRatio = 1.0;
+    uint64_t lastRows = 0;
+    uint64_t lastBytes = 0;
   };
 
   // The seed's slope: what a row adds to a cycle's cost, from a row a lane
   // to a draft's block a lane.
   [[nodiscard]] static double seedSlope(uint32_t lanes);
   [[nodiscard]] const Cost &table(uint32_t lanes, bool constrained) const;
+  // Cold-aware mode's price of a further row: the line's compute/KV slope
+  // plus its SSD share, priced at the marginal bytes a row (the union's
+  // growth) and the latest cycles' bytes-a-row pressure.
+  [[nodiscard]] static double coldSlope(uint32_t lanes, const Cost &cost, std::pair<double, double> fit);
 
   std::vector<uint32_t> classes_;
+  bool coldAware_ = false;
   std::array<std::array<Cost, kLanes>, 2> tables_{};
   std::array<std::array<uint64_t, kLanes>, 2> cycles_{};
 };

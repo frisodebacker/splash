@@ -157,6 +157,7 @@ void printUsage(std::string_view executable) {
       " [--expert-memory BYTES|auto|off] [--sparse-kv-memory BYTES|auto]"
       " [--route-prior PRIOR] [--route-protect-top N]"
       " [--kv-spill always] [--kv-window-trim on|off] [--verify-rows auto|all]"
+      " [--cold-miss-aware-verify on|off]"
       " [--prefill-mode bounded|full] [--prefill-bound-ms MILLISECONDS]"
       " [--prefill-bound-scope buffer|command] [--contended-prefill-rows ROWS]"
       " [--max-concurrent-requests REQUESTS]");
@@ -250,6 +251,7 @@ bootstrapConfig(const engine::NativeArguments &arguments) {
   config.resources.kvSpillAlways = arguments.kvSpillAlways;
   config.resources.kvWindowTrim = arguments.kvWindowTrim;
   config.resources.verifyRows = arguments.verifyRows;
+  config.resources.coldMissAwareVerify = arguments.coldMissAwareVerify;
   config.resources.lanes = arguments.lanes;
   config.resources.int8Activations = arguments.int8Activations;
   config.nativeLoop.engine.maxContext = arguments.maxContext;
