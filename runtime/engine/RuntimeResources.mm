@@ -891,7 +891,9 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
                                    .expertMemoryBytes = plan.expertBytes,
                                    .expertFloorBytes = plan.expertFloorBytes,
                                    .expertFloorShare = plan.expertFloorShare,
-                                   .readers = readers};
+                                   .readers = readers,
+                                   .routePrior = config.routePrior,
+                                   .routeProtectTop = config.routeProtectTop};
   };
   model::ModelLoadOptions loadOptions;
   try {

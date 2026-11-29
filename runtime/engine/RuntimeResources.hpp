@@ -153,6 +153,11 @@ struct RuntimeResourcesConfig {
   // store. A size that holds every expert loads them with their layers and
   // says it is ignored, and so does a dense target.
   StreamedSetting expertMemory;
+  // --route-prior / --route-protect-top: cache-aware MoE routing bonus for
+  // RAM-resident experts during decode/verify (0 disables) and protected top-P
+  // unbiased experts per token.
+  float routePrior = 0.0f;
+  uint32_t routeProtectTop = 4;
   // --sparse-kv-memory: the target of a spill-capable target's hot block
   // cache, at least its floor; none (auto) keeps its floor.
   std::optional<uint64_t> sparseKvMemory;

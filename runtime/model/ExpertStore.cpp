@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <exception>
 #include <iomanip>
@@ -297,8 +298,14 @@ struct ExpertStore::Impl {
     }
   };
 
-  Impl(metal::MetalBackend &backend, ops::MoeShape shape, Geometry geometry, std::shared_ptr<SsdReaders> readers)
-      : backend(backend), shape(shape), geometry(std::move(geometry)), readers(std::move(readers)) {}
+  Impl(metal::MetalBackend &backend, ops::MoeShape shape, Geometry geometry, std::shared_ptr<SsdReaders> readers,
+       float routePrior, uint32_t routeProtectTop)
+      : backend(backend),
+        shape(shape),
+        geometry(std::move(geometry)),
+        readers(std::move(readers)),
+        routePrior(routePrior > 0.0f ? routePrior : 0.0f),
+        routeProtectTop(routeProtectTop) {}
   // The readers of a read-ahead read into this store's memory: they end the
   // pieces they took before it goes.
   ~Impl() {
@@ -409,6 +416,8 @@ struct ExpertStore::Impl {
   const ops::MoeShape shape;
   const Geometry geometry;
   const std::shared_ptr<SsdReaders> readers;
+  const float routePrior = 0.0f;
+  const uint32_t routeProtectTop = 4;
   // What holds the sources open, and their checks (StreamedBlocks).
   std::shared_ptr<const void> files;
   std::vector<std::function<void()>> checks;
@@ -1127,10 +1136,12 @@ void ExpertStore::Impl::readBlockAhead(uint32_t index, LoadUse use) {
 
 ExpertStore::ExpertStore(metal::MetalBackend &backend, StreamedBlocks streamed, ops::MoeShape shape,
                          ExpertStoreOptions options)
-    : impl_(std::make_shared<Impl>(backend, shape, geometryOf(streamed, shape), std::move(options.readers))) {
+    : impl_(std::make_shared<Impl>(backend, shape, geometryOf(streamed, shape), std::move(options.readers),
+                                   options.routePrior, options.routeProtectTop)) {
   Impl &impl = *impl_;
   const Geometry &geometry = impl.geometry;
-  if (!options.memoryBytes || !impl.readers) throw std::invalid_argument("invalid expert store");
+  if (!options.memoryBytes || !impl.readers || !std::isfinite(options.routePrior) || options.routePrior < 0.0f)
+    throw std::invalid_argument("invalid expert store");
   impl.files = std::move(streamed.sources);
   impl.checks = std::move(streamed.checks);
   for (uint32_t block = 0; block < streamed.blocks.size(); ++block)
@@ -1284,6 +1295,12 @@ ExpertStore::ExpertStore(metal::MetalBackend &backend, StreamedBlocks streamed, 
   impl.countLive();
   impl.fill();
   impl.publish();
+  if (impl.routePrior > 0.0f &&
+      std::ranges::any_of(impl.sizes, [](const Impl::Size &size) { return size.streams; })) {
+    logLine("Cache-aware MoE routing: route_prior=", std::fixed, std::setprecision(3), impl.routePrior,
+            ", protect_top=", std::min(impl.routeProtectTop, impl.shape.expertsPerToken), " of ",
+            impl.shape.expertsPerToken, " (decode/verify only).");
+  }
 }
 
 ExpertStore::~ExpertStore() = default;
@@ -1313,6 +1330,8 @@ void ExpertStore::bind(uint32_t block, ops::BlockMoeWeights &weights) {
   // them.
   weights.stream = impl.streams(block) ? this : nullptr;
   weights.streamBlock = block;
+  weights.routePrior = impl.streams(block) ? impl.routePrior : 0.0f;
+  weights.routeProtectTop = impl.routeProtectTop;
 }
 
 void ExpertStore::addLoad(metal::CommandGraph &graph, std::span<const ops::MoeLoadPart> parts, uint32_t block,

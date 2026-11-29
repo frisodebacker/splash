@@ -152,6 +152,11 @@ struct ExpertStoreOptions final {
   // size needs larger ones to fit the expert kernels' table
   // (streamedExpertChunkLayout).
   uint64_t elasticChunkBytes = kExpertElasticChunkBytes;
+  // Cache-aware routing (decode/verify only): additive logit bonus for
+  // RAM-resident experts (0 disables), and how many highest-scoring experts
+  // per token stay strictly unbiased (clamped to [0, expertsPerToken]).
+  float routePrior = 0.0f;
+  uint32_t routeProtectTop = 4;
 };
 
 class ExpertStore final : public ops::MoeExpertStream, public WeightMemory {

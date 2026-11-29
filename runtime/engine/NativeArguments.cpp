@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <optional>
 #include <string>
@@ -84,6 +85,22 @@ double parseAneFfnShare(std::string_view value) {
   return result;
 }
 
+float parseRoutePrior(std::string_view option, std::string_view value) {
+  double result = 0.0;
+  if (!parseFinite(value, result) || result < 0.0)
+    throw UsageError(std::string(option) + " requires a nonnegative finite number");
+  return static_cast<float>(result);
+}
+
+uint32_t parseRouteProtectTop(std::string_view option, std::string_view value) {
+  uint32_t result = 0;
+  const char *end = value.data() + value.size();
+  auto parsed = std::from_chars(value.data(), end, result);
+  if (parsed.ec != std::errc{} || parsed.ptr != end)
+    throw UsageError(std::string(option) + " requires a nonnegative integer");
+  return result;
+}
+
 // BYTES|auto|off, as the server writes the memory of a store of streamed
 // weights (--expert-memory, --ple-memory).
 StreamedSetting parseStreamedSetting(std::string_view option, std::string_view value) {
@@ -127,6 +144,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
   if (argc < 5)
     throw UsageError("serve-native requires MODEL_DIRECTORY, MAX_CONTEXT and MAX_MEMORY_BYTES");
   NativeArguments result;
+  if (const char *env = std::getenv("SPLASH_ROUTE_PRIOR"); env && *env)
+    result.routePrior = parseRoutePrior("SPLASH_ROUTE_PRIOR", env);
+  if (const char *env = std::getenv("SPLASH_ROUTE_PROTECT_TOP"); env && *env)
+    result.routeProtectTop = parseRouteProtectTop("SPLASH_ROUTE_PROTECT_TOP", env);
   // Read once the model's own context is known.
   std::optional<std::string_view> relaunchContext;
   int next = 5;
@@ -237,6 +258,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv) {
       if (!parsePositive(value, result.lanes) || result.lanes > model::ExecutionLimits::maximumBatchWidth)
         throw UsageError("--max-concurrent-requests requires an integer in [1, " +
                          std::to_string(model::ExecutionLimits::maximumBatchWidth) + "]");
+    } else if (option == "--route-prior") {
+      result.routePrior = parseRoutePrior(option, value);
+    } else if (option == "--route-protect-top") {
+      result.routeProtectTop = parseRouteProtectTop(option, value);
     } else if (option == "--relaunch-context") {
       relaunchContext = value;
     } else {

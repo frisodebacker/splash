@@ -2037,6 +2037,153 @@ int stagedTiles(MetalBackend &backend, const char *metallib) {
   return failures;
 }
 
+// Cache-aware routing (ops::MoE::addRouting):
+// 1. route_prior == 0.0 matches baseline selected experts and weights bitwise.
+// 2. Top P protected experts are never displaced even with route_prior = 100.0.
+// 3. Slots P .. k-1 prefer resident experts when score + route_prior wins,
+//    while final gating weights use the original unbiased logits.
+// 4. Prefill (lanes == 0) never applies residency bias.
+int cacheAwareRouting(MetalBackend &backend) {
+  const MoeShape shape = kShape;
+  Model m = makeModel(backend, shape, 0, false);
+  std::vector<float> logits(kExperts, -10.0f);
+  const uint32_t P = std::min<uint32_t>(2, kTopK);
+  for (uint32_t e = 0; e < P; ++e) logits[e] = 10.0f - 0.1f * e;
+  logits[P] = 5.0f;
+  logits[P + 1] = 4.5f;
+  for (uint32_t e = P + 2; e < kTopK; ++e) logits[e] = 4.0f - 0.05f * (e - (P + 2));
+  for (uint32_t e = kTopK; e < std::min<uint32_t>(kExperts, 2 * kTopK); ++e)
+    logits[e] = -1.0f - 0.1f * (e - kTopK);
+
+  m.router.values.assign(uint64_t{kExperts} * kHidden, 0.0f);
+  for (uint32_t e = 0; e < kExperts; ++e) m.router.values[uint64_t{e} * kHidden] = logits[e];
+  m.router.segment = floatSegment(backend, m.router.values, kExperts, kHidden);
+  m.weights.router = m.router.segment;
+  if (kShape.selectionBias) {
+    m.bias.assign(kExperts, 0.0f);
+    m.weights.selectionBias = moe_fixture::upload(backend, m.bias.data(), m.bias.size() * sizeof(float), "zero-bias");
+  }
+
+  const uint32_t decodeRows = SPLASH_DRAFT_QUERY_ROWS;
+  const uint32_t prefillRows = 16;
+  Buffers b;
+  b.input.assign(uint64_t{prefillRows} * kHidden, 0.0f);
+  b.residual.assign(uint64_t{prefillRows} * kHidden, 0.0f);
+  for (uint32_t r = 0; r < prefillRows; ++r) b.input[uint64_t{r} * kHidden] = 1.0f;
+  b.moe.input = bfloatBuffer(backend, b.input, "cache-route-input");
+  b.moe.residual = bfloatBuffer(backend, b.residual, "cache-route-residual");
+  b.moe.output = zeros(backend, uint64_t{prefillRows} * kHidden * 2, "cache-route-output");
+
+  const SplashLaneRows singleLane{0, decodeRows};
+  const MetalBuffer laneBuf = moe_fixture::upload(backend, &singleLane, sizeof(singleLane), "cache-route-lanes");
+
+  const MoePlan decodePlan = MoE::plan(shape, decodeRows, moeConfig(backend, MoeExpertTile::M8));
+  const MoePlan prefillPlan = MoE::plan(shape, prefillRows, moeConfig(backend, MoeExpertTile::M32));
+
+  struct RouteOut {
+    std::vector<uint32_t> selected;
+    std::vector<float> weights;
+  };
+  const auto runRouting = [&](const MoePlan &plan, uint32_t lanes, const std::vector<uint32_t> &slots,
+                              float routePrior, uint32_t protectTop) {
+    allocate(backend, b, plan);
+    b.moe.lanes = lanes;
+    b.moe.laneRows = lanes ? laneBuf : MetalBuffer{};
+    m.weights.slotTable =
+        moe_fixture::upload(backend, slots.data(), slots.size() * sizeof(uint32_t), "cache-route-slots");
+    m.weights.routePrior = routePrior;
+    m.weights.routeProtectTop = protectTop;
+    CommandGraph graph;
+    MoE::addRouting(graph, b.moe, m.weights, plan);
+    static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
+    const auto *sel = static_cast<const uint32_t *>(b.moe.scratch.selectedExperts.contents());
+    const auto *wt = static_cast<const float *>(b.moe.scratch.routingWeights.contents());
+    const size_t n = size_t{plan.rows()} * kRoutes;
+    return RouteOut{std::vector<uint32_t>(sel, sel + n), std::vector<float>(wt, wt + n)};
+  };
+
+  std::vector<uint32_t> allResident(kExperts);
+  std::iota(allResident.begin(), allResident.end(), 0u);
+  std::vector<uint32_t> slots(kExperts, MOE_SLOT_ABSENT);
+  // Make P+1 and kTopK..2*kTopK-1 resident, while top 0..P-1 and P are absent.
+  slots[P + 1] = 0;
+  for (uint32_t e = kTopK; e < std::min<uint32_t>(kExperts, 2 * kTopK); ++e) slots[e] = e - kTopK + 1;
+
+  int failures = 0;
+  const auto check = [&](bool cond, const std::string &msg) {
+    if (!cond) {
+      printf("  cacheAwareRouting: %s FAIL\n", msg.c_str());
+      ++failures;
+    }
+  };
+
+  // 1. route_prior == 0.0 matches baseline bitwise.
+  const RouteOut baseDecode = runRouting(decodePlan, 1, allResident, 0.0f, 4);
+  const RouteOut zeroPriorP0 = runRouting(decodePlan, 1, slots, 0.0f, 0);
+  const RouteOut zeroPriorP4 = runRouting(decodePlan, 1, slots, 0.0f, 4);
+  check(zeroPriorP0.selected == baseDecode.selected && zeroPriorP0.weights == baseDecode.weights,
+        "route_prior=0 (P=0) differs from baseline");
+  check(zeroPriorP4.selected == baseDecode.selected && zeroPriorP4.weights == baseDecode.weights,
+        "route_prior=0 (P=4) differs from baseline");
+
+  // 2. Top P protected experts are never displaced even with route_prior = 100.0.
+  for (const uint32_t protect : {P, std::min<uint32_t>(4, kTopK)}) {
+    const RouteOut protectedOut = runRouting(decodePlan, 1, slots, 100.0f, protect);
+    for (uint32_t r = 0; r < protect; ++r) {
+      check(protectedOut.selected[r] == r,
+            "top-P expert " + std::to_string(r) + " displaced at protect=" + std::to_string(protect));
+    }
+  }
+  // Clamping protect_top >= kTopK leaves all top-k identical to baseline.
+  const RouteOut clamped = runRouting(decodePlan, 1, slots, 100.0f, kTopK + 5);
+  check(clamped.selected == baseDecode.selected && clamped.weights == baseDecode.weights,
+        "protect_top >= top_k did not match baseline");
+
+  // 3. Slots P..k-1 prefer resident expert P+1 when score + route_prior wins,
+  //    while final weights remain strictly unbiased.
+  const float prior = kShape.selectionBias ? 0.05f : 1.0f;
+  const RouteOut biasedOut = runRouting(decodePlan, 1, slots, prior, P);
+  check(biasedOut.selected[P] == P + 1, "resident expert P+1 did not win slot P");
+  check(biasedOut.selected[P + 1] == P, "unbiased expert P did not shift to slot P+1");
+  // Verify unbiased gating weights for row 0 over its kTopK selected experts.
+  std::vector<double> expectedWeights(kTopK, 0.0);
+  if (shape.router == splash::ops::MoeRouter::Softmax) {
+    double maxLogit = -1e30;
+    for (uint32_t r = 0; r < kTopK; ++r) maxLogit = std::max(maxLogit, double(logits[biasedOut.selected[r]]));
+    double sumExp = 0.0;
+    for (uint32_t r = 0; r < kTopK; ++r) sumExp += std::exp(double(logits[biasedOut.selected[r]]) - maxLogit);
+    for (uint32_t r = 0; r < kTopK; ++r)
+      expectedWeights[r] = std::exp(double(logits[biasedOut.selected[r]]) - maxLogit) / sumExp;
+  } else {
+    double sumSig = 0.0;
+    for (uint32_t r = 0; r < kTopK; ++r) {
+      const double sig = 1.0 / (1.0 + std::exp(-double(logits[biasedOut.selected[r]])));
+      expectedWeights[r] = sig;
+      sumSig += sig;
+    }
+    for (uint32_t r = 0; r < kTopK; ++r)
+      expectedWeights[r] = expectedWeights[r] / (sumSig + 1e-20) * double(shape.routedScale);
+  }
+  for (uint32_t r = 0; r < kTopK; ++r) {
+    const double diff = std::fabs(double(biasedOut.weights[r]) - expectedWeights[r]);
+    check(diff < 1e-5, "weight at rank " + std::to_string(r) + " is biased or inaccurate");
+  }
+  // Edge case: P=0 with huge route_prior must remain finite and unbiased.
+  const RouteOut p0Huge = runRouting(decodePlan, 1, slots, 100.0f, 0);
+  for (uint32_t r = 0; r < kTopK; ++r) {
+    check(std::isfinite(p0Huge.weights[r]) && p0Huge.weights[r] >= 0.0f, "P=0 huge prior produced non-finite weight");
+  }
+
+  // 4. Prefill (lanes == 0) never applies residency bias.
+  const RouteOut basePrefill = runRouting(prefillPlan, 0, allResident, 0.0f, 4);
+  const RouteOut priorPrefill = runRouting(prefillPlan, 0, slots, 100.0f, 0);
+  check(priorPrefill.selected == basePrefill.selected && priorPrefill.weights == basePrefill.weights,
+        "prefill applied residency bias");
+
+  printf("cache-aware routing (experts=%u, top_k=%u, P=%u): %s\n", kExperts, kTopK, P, failures ? "FAIL" : "ok");
+  return failures;
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     const bool stress = argc == 4 && std::string(argv[2]) == "float-stress";
@@ -2067,7 +2214,8 @@ int main(int argc, const char *argv[]) {
                                          {{0, 8}, {8, 5}, {13, 2}, {15, 1}, {16, 7}, {23, 3}, {26, 8}, {34, 1}}) +
                            laneRowsRoute(backend, "rows of no lane around lanes of 6/2/3/1/4/5/1/7", 60,
                                          {{2, 6}, {10, 2}, {18, 3}, {21, 1}, {26, 4}, {33, 5}, {40, 1}, {50, 7}}) +
-                           chunkedSlots(backend) + int8Experts(backend) + stagedTiles(backend, argv[1]);
+                           chunkedSlots(backend) + int8Experts(backend) + stagedTiles(backend, argv[1]) +
+                           cacheAwareRouting(backend);
       if (failures) {
         std::cerr << "gguf_moe_test: " << failures << " failures\n";
         return 1;

@@ -115,6 +115,11 @@ struct NativeArguments final {
   // an int8-activation path takes them
   // (RuntimeResourcesConfig::int8Activations).
   ops::Int8Activations int8Activations = ops::Int8Activations::On;
+  // --route-prior FLOAT / SPLASH_ROUTE_PRIOR and --route-protect-top INT /
+  // SPLASH_ROUTE_PROTECT_TOP: cache-aware MoE routing bonus for RAM-resident
+  // experts during decode/verify and protected top-P unbiased experts.
+  float routePrior = 0.0f;
+  uint32_t routeProtectTop = 4;
 };
 
 // Reads `serve-native MODEL_DIRECTORY MAX_CONTEXT|auto MAX_MEMORY_BYTES|auto

@@ -264,6 +264,10 @@ struct BlockMoeWeights final {
   ExpertChunks chunks = {};
   // A biased selection's bias (MoeShape::selectionBias), F32 [experts].
   metal::MetalBuffer selectionBias = {};
+  // Cache-aware routing (decode/verify only): additive logit bonus for
+  // RAM-resident experts and number of top unbiased ranks protected.
+  float routePrior = 0.0f;
+  uint32_t routeProtectTop = 4;
 };
 
 // The one chunk of a block whose routed segments hold all its `slots`
@@ -534,7 +538,9 @@ struct MoE final {
                         const QuantizedSegment &sharedScalarGate, const metal::MetalBuffer &selectionBias,
                         const metal::MetalBuffer &scores,
                         const metal::MetalBuffer &selected, const metal::MetalBuffer &routingWeights, uint32_t rows,
-                        MoeShape shape, FloatTile routerTile);
+                        MoeShape shape, FloatTile routerTile,
+                        const metal::MetalBuffer &slotTable = {}, float routePrior = 0.0f,
+                        uint32_t routeProtectTop = 4);
   // A streamed experts' load (MoeExpertStream::addLoad): the gate, up and
   // down projections of up to `jobs` experts, job j's projection z staged in
   // `staging` as native rows or as the planes its checkpoint stores, plane s

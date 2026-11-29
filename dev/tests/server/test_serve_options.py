@@ -180,6 +180,16 @@ OPTIONS = {
         },
         ("0", "bad", "-2G"),
     ),
+    "--route-prior": values(
+        "--route-prior",
+        {"0": 0.0, "0.0": 0.0, "0.5": 0.5, "1.2": 1.2},
+        ("-0.1", "nan", "inf", "bad", ""),
+    ),
+    "--route-protect-top": values(
+        "--route-protect-top",
+        {"0": 0, "2": 2, "4": 4, "10": 10},
+        ("-1", "1.5", "bad", ""),
+    ),
     "--sparse-kv-memory": values(
         "--sparse-kv-memory",
         {"auto": None, "AUTO": None, "1200M": 1200 * 1024**2},
@@ -600,6 +610,26 @@ class ServeOptionsTests(unittest.TestCase):
         )
         with mock.patch.dict(os.environ, {"SPLASH_PREFILL_BOUND_SCOPE": "command"}):
             self.assertEqual(api.parse_args(required).prefill_bound_scope, "command")
+        self.assertNotIn("--route-prior", native(args))
+        self.assertNotIn("--route-protect-top", native(args))
+        route_args = api.parse_args(
+            [*required, "--route-prior", "0.5", "--route-protect-top", "3"]
+        )
+        self.assertEqual(
+            native(route_args)[-4:],
+            ["--route-prior", "0.5", "--route-protect-top", "3"],
+        )
+        with mock.patch.dict(
+            os.environ,
+            {"SPLASH_ROUTE_PRIOR": "0.8", "SPLASH_ROUTE_PROTECT_TOP": "2"},
+        ):
+            env_route = api.parse_args(required)
+            self.assertEqual(env_route.route_prior, 0.8)
+            self.assertEqual(env_route.route_protect_top, 2)
+            self.assertEqual(
+                native(env_route)[-4:],
+                ["--route-prior", "0.8", "--route-protect-top", "2"],
+            )
         for invalid in (
             ["--prefill-mode", "fast"],
             ["--prefill-bound-ms", "0"],

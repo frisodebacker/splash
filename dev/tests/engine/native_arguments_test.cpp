@@ -396,6 +396,29 @@ void testRefusals() {
   for (const char *writes : {"200G", "-1", "1.5", ""})
     refuses({"auto", "auto", "5368709120", "--max-cache-disk-writes", writes},
             "--max-cache-disk-writes requires a nonnegative integer byte count");
+  for (const char *prior : {"-0.1", "nan", "inf", "abc", ""})
+    refuses({"auto", "auto", "--route-prior", prior},
+            "--route-prior requires a nonnegative finite number");
+  for (const char *protect : {"-1", "1.5", "abc", ""})
+    refuses({"auto", "auto", "--route-protect-top", protect},
+            "--route-protect-top requires a nonnegative integer");
+  {
+    const NativeArguments route =
+        parse(model, {"auto", "auto", "--route-prior", "0.5", "--route-protect-top", "2"});
+    require(route.routePrior == 0.5f && route.routeProtectTop == 2,
+            "--route-prior or --route-protect-top did not parse");
+    setenv("SPLASH_ROUTE_PRIOR", "0.8", 1);
+    setenv("SPLASH_ROUTE_PROTECT_TOP", "3", 1);
+    const NativeArguments fromEnv = parse(model, {"auto", "auto"});
+    const NativeArguments overrideEnv =
+        parse(model, {"auto", "auto", "--route-prior", "0.0", "--route-protect-top", "0"});
+    unsetenv("SPLASH_ROUTE_PRIOR");
+    unsetenv("SPLASH_ROUTE_PROTECT_TOP");
+    require(fromEnv.routePrior == 0.8f && fromEnv.routeProtectTop == 3,
+            "SPLASH_ROUTE_PRIOR / SPLASH_ROUTE_PROTECT_TOP env defaults did not apply");
+    require(overrideEnv.routePrior == 0.0f && overrideEnv.routeProtectTop == 0,
+            "CLI flags did not override cache routing env vars");
+  }
   refuses({"auto", "auto", "0", "--max-cache-disk-writes", "214748364800"},
           "--max-cache-disk-writes requires an SSD cache, which MAX_CACHE_DISK_BYTES 0 turns off");
   require(parse(model, {"auto", "auto", "5368709120", "--max-cache-disk-writes", "0"})

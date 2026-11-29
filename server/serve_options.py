@@ -325,6 +325,34 @@ def parse_decode_share(value):
     return share
 
 
+ROUTE_PRIOR_DEFAULT = 0.0
+ROUTE_PROTECT_TOP_DEFAULT = 4
+
+
+def parse_route_prior(value):
+    try:
+        prior = float(value)
+    except ValueError:
+        prior = math.nan
+    if not math.isfinite(prior) or prior < 0:
+        raise argparse.ArgumentTypeError(
+            "must be a nonnegative finite number such as 0.5"
+        )
+    return prior
+
+
+def parse_route_protect_top(value):
+    if isinstance(value, bool):
+        raise argparse.ArgumentTypeError("must be a nonnegative integer such as 4")
+    try:
+        count = int(value)
+    except ValueError:
+        count = -1
+    if count < 0:
+        raise argparse.ArgumentTypeError("must be a nonnegative integer such as 4")
+    return count
+
+
 def parse_contended_prefill_rows(value):
     try:
         rows = int(value)
@@ -652,6 +680,34 @@ SERVE_OPTIONS = (
             "see streamed experts)",
         ),
         engine=EngineArgument("--expert-memory"),
+        needs="experts",
+    ),
+    ServeOption(
+        "--route-prior",
+        "memory",
+        dict(
+            type=parse_route_prior,
+            default=None,
+            metavar="PRIOR",
+            help="additive logit bonus for RAM-resident MoE experts during "
+            "decode and DFlash verification (default: SPLASH_ROUTE_PRIOR or 0.0; "
+            "0.0 disables cache-aware routing)",
+        ),
+        environment="SPLASH_ROUTE_PRIOR",
+        needs="experts",
+    ),
+    ServeOption(
+        "--route-protect-top",
+        "memory",
+        dict(
+            type=parse_route_protect_top,
+            default=None,
+            metavar="N",
+            help="number of highest-scoring MoE experts per token left strictly "
+            "unbiased when --route-prior is active, clamped to [0, top_k] "
+            "(default: SPLASH_ROUTE_PROTECT_TOP or 4)",
+        ),
+        environment="SPLASH_ROUTE_PROTECT_TOP",
         needs="experts",
     ),
     ServeOption(

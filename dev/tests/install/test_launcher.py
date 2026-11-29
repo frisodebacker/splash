@@ -674,6 +674,8 @@ class LauncherTests(unittest.TestCase):
             "--mmproj",
             "--chat-template-file",
             "--reasoning-effort",
+            "--route-prior",
+            "--route-protect-top",
         }
         self.assertIn("--max-memory", flags)
         table = Path(launcher.__file__).resolve().parents[1] / (

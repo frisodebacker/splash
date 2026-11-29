@@ -52,6 +52,8 @@ struct ModelLoadOptions final {
   uint64_t expertFloorBytes = 0;
   double expertFloorShare = kExpertFloorShare;
   std::shared_ptr<SsdReaders> readers;
+  float routePrior = 0.0f;
+  uint32_t routeProtectTop = 4;
 };
 
 struct LoadedModel final {

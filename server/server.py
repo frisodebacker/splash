@@ -1263,6 +1263,22 @@ def _prefill_bound_scope(args):
     return args.prefill_bound_scope or "buffer"
 
 
+def _route_prior(args):
+    return (
+        serve_options.ROUTE_PRIOR_DEFAULT
+        if args.route_prior is None
+        else args.route_prior
+    )
+
+
+def _route_protect_top(args):
+    return (
+        serve_options.ROUTE_PROTECT_TOP_DEFAULT
+        if args.route_protect_top is None
+        else args.route_protect_top
+    )
+
+
 def _native_command(
     args,
     model_root,
@@ -1301,6 +1317,12 @@ def _native_command(
         command.extend(("--prefill-bound-ms", str(prefill_bound_ms)))
     if args.prefill_mode == "bounded" and prefill_bound_scope == "command":
         command.extend(("--prefill-bound-scope", "command"))
+    if (route_prior := _route_prior(args)) != serve_options.ROUTE_PRIOR_DEFAULT:
+        command.extend(("--route-prior", str(route_prior)))
+    if (
+        route_protect_top := _route_protect_top(args)
+    ) != serve_options.ROUTE_PROTECT_TOP_DEFAULT:
+        command.extend(("--route-protect-top", str(route_protect_top)))
     return command
 
 

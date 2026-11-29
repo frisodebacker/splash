@@ -27,10 +27,15 @@ struct MoeRouteParams {
   uint32_t input_size;
   uint32_t experts;
   uint32_t top_k;
+  // Cache-aware routing (decode/verify only): additive logit bonus for
+  // RAM-resident experts (`slot_table[expert] != MOE_SLOT_ABSENT`), applied
+  // only to ranks >= protect_top (clamped to [0, top_k]). Disabled when <= 0.
+  float route_prior;
+  uint32_t protect_top;
 };
 
-static_assert(sizeof(MoeRouteParams) == 16,
-              "MoE routing parameters are 16 bytes on both sides");
+static_assert(sizeof(MoeRouteParams) == 24,
+              "MoE routing parameters are 24 bytes on both sides");
 
 // A biased selection's routing (ops::MoeShape::selectionBias): the scale of
 // its routing weights beside the routing's parameters.
@@ -39,8 +44,8 @@ struct MoeBiasedRouteParams {
   float scale;
 };
 
-static_assert(sizeof(MoeBiasedRouteParams) == 20,
-              "biased MoE routing parameters are 20 bytes on both sides");
+static_assert(sizeof(MoeBiasedRouteParams) == 28,
+              "biased MoE routing parameters are 28 bytes on both sides");
 
 // Every row carries top_k routed experts followed by the slices of the shared
 // expert, ids `experts` on, whose routing weight is the sigmoid of the
