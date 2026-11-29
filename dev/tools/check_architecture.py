@@ -265,7 +265,8 @@ NOTE_ALLOWANCE: dict[str, int] = {
 # (Cache::releaseTails).
 # The M1/M2 port adds 248 lines for prefill bounds, the serve overrides
 # and the Apple7/8 Neural Engine startup policy, including the two-step retry.
-ENGINE_LINE_BUDGET = 31_457
+# 31,494 adds 37 lines for --route-prior and --route-protect-top native wiring.
+ENGINE_LINE_BUDGET = 31_494
 C_LIKE_SUFFIXES = SOURCE_SUFFIXES | {".swift"}
 HASH_COMMENT_SUFFIXES = {"", ".sh", ".bash", ".fish", ".mk", ".yml", ".yaml", ".toml"}
 C_LIKE_COMMENT = re.compile(
