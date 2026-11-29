@@ -26,10 +26,6 @@ When `--route-prior > 0.0`, cache-aware routing executes inside the Metal router
 3. **Residency-biased selection for slots `P .. top_k - 1`:** For remaining ranks `protect_top .. top_k - 1`, each thread checks `slot_table[expert] != MOE_SLOT_ABSENT` in O(1) read-only device memory and scores candidates as `logit + route_prior` (keeping selection scores unmodified for non-resident experts).
 4. **Unbiased final gating weights:** Both softmax and sigmoid-normalized routing kernels store the winner's **original unbiased logit/sigmoid** in `ordered[rank]` before computing normalized `routing_weights`, so the prior influences slot membership beyond rank `P` without distorting weight magnitudes. (When `protect_top == 0`, softmax max-subtraction also takes the true max over the chosen unbiased `ordered[0 .. top_k - 1]` rather than assuming `ordered[0]` holds the overall maximum.)
 
-### Reference Inspection Note (`dlync/splash-24gb`)
-
-Inspection of `dlync/splash-24gb` alongside `paperniuk/splash` (`m1` branch) showed that `paperniuk/splash` already implements asynchronous SSD expert streaming overlapped with GPU execution in `runtime/model/ExpertStore.cpp` (two-pass resident-first + loaded-second dispatch, multi-round staging, and background next-block read-ahead) alongside Apple7/Apple8-specific Metal kernels. Cache-aware routing was ported directly onto `paperniuk/splash`'s `ExpertStore` slot table and `moe.metal` kernels without altering Apple7/8 compute kernels.
-
 ---
 
 ## Configuration
@@ -72,7 +68,7 @@ Both options are passed from `server/serve_options.py` and `server/server.py` to
 
 ---
 
-## Benchmark & Quality Results (32 GB Apple M1 Max)
+## Benchmark & Quality Results (32 GB Apple M1 Pro)
 
 All benchmarks were measured on `ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF` (`512` routed experts/layer, `top_k = 10` + 1 shared expert, `24,576` total routed expert blocks).
 
